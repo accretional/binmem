@@ -51,12 +51,42 @@ a Linux memfd. See [CLAUDE.md](../../CLAUDE.md) for repo conventions.
   detect the native Linux toolchain and run `go` directly (no nested Docker).
   (Dropped an earlier `testing/main.go` Go harness in favor of this.)
 
+## Flags as typed enums + sealing (done)
+
+- Added `MemfdFlags` (typed bitmask: `CloseOnExec`, `AllowSealing`, `HugeTLB`,
+  `NoExecSeal`, `Exec`) with `1<<iota` values mirroring the kernel `MFD_*` bits,
+  plus `Has`. Exported as the reusable template (see repo CLAUDE.md §4).
+- **Drift guard**: `TestFlagValuesMatchKernel` asserts each const equals
+  `unix.MFD_*`. Constant values were pulled from the pinned x/sys in the module
+  cache, e.g.:
+  `docker run --rm -v binmem-go-mod:/go/pkg/mod golang:1.26 bash -c 'grep -rhoE "MFD_[A-Z0-9_]+[[:space:]]*=[[:space:]]*0x[0-9a-fA-F]+" /go/pkg/mod/golang.org/x/sys@v0.46.0/unix/ | sort -u'`
+  (confirmed: CLOEXEC=0x1, ALLOW_SEALING=0x2, HUGETLB=0x4, NOEXEC_SEAL=0x8,
+  EXEC=0x10; HUGE_* are a `<<26` size sub-field, not flags; seals
+  F_SEAL_SEAL/SHRINK/GROW/WRITE = 0x1/0x2/0x4/0x8).
+- Flags are **internal-only** for now (not on public signatures). `SetMemFd`
+  uses `defaultFlags = CloseOnExec`; `ImmutableMemFd` uses
+  `CloseOnExec | AllowSealing`.
+- **`ImmutableMemFd(data, name)`**: creates with `AllowSealing`, writes, then
+  `fcntl(F_ADD_SEALS, F_SEAL_SEAL|SHRINK|GROW|WRITE)`. Tests
+  (`memfd_linux_test.go`, `//go:build linux`) verify round-trip, that the seals
+  are present, that writes are rejected afterward, and that `SetMemFd` is *not*
+  write-sealed.
+- **CloseOnExec default is temporary** — see the NOTE on `defaultFlags`: we
+  explicitly want to pass/dedupe/share memory with child processes, which needs
+  the fd to survive `execve`. Adding that means revisiting this default and
+  giving the public API explicit flag handling.
+
 ## TODO / next steps
 
-- [ ] Locking (requested next): coordinate concurrent access to a memfd /
-      prevent racing writers. Look at file seals (`fcntl(F_ADD_SEALS)` via
-      `unix.FcntlInt` + `MFD_ALLOW_SEALING`) and/or an in-process mutex map.
-- [ ] A way to keep track of the data (requested next): registry mapping
+- [ ] Child sharing: revisit the `CloseOnExec` default and add explicit flag
+      handling on the public API (so fds can be inherited across `execve` for
+      passing/deduping/sharing memory with children).
+- [ ] `MFD_HUGE_*` page-size sub-field as its own enum (paired with `HugeTLB`),
+      if/when needed.
+- [ ] Locking (requested earlier): coordinate concurrent access / racing
+      writers. Sealing now covers the immutable case; mutable sharing may want
+      an in-process mutex map or `F_SEAL_FUTURE_WRITE`.
+- [ ] A way to keep track of the data (requested earlier): registry mapping
       name → fd (+ metadata: size, source URI, checksum?). Decide ownership /
       close semantics once tracked.
 - [ ] Consider supported `data any` encodings (gob/json?) once tracking lands.

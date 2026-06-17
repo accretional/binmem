@@ -41,6 +41,54 @@ func hasMemFdImpl() bool {
 	return goos == "linux"
 }
 
+// MemfdFlags is a set of memfd_create(2) flags, combined with bitwise OR (|)
+// and tested with Has. Its values mirror the kernel's MFD_* bits, so they pass
+// straight through to the syscall.
+//
+// This typed-bitmask shape — a named type, 1<<iota constants, a Has helper, and
+// a drift-guard test (TestFlagValuesMatchKernel) asserting the values still
+// equal the kernel's — is the intended template for the other low-level
+// interfaces in this repo.
+//
+// See https://pkg.go.dev/golang.org/x/sys@v0.46.0/unix#MemfdCreate and
+// https://man7.org/linux/man-pages/man2/memfd_create.2.html
+type MemfdFlags uint
+
+const (
+	// CloseOnExec sets close-on-exec (MFD_CLOEXEC, 0x1): the fd is closed on
+	// execve.
+	CloseOnExec MemfdFlags = 1 << iota
+	// AllowSealing permits file seals via fcntl (MFD_ALLOW_SEALING, 0x2).
+	// Without it the kernel applies F_SEAL_SEAL and no seals can be added.
+	AllowSealing
+	// HugeTLB backs the memfd with huge pages (MFD_HUGETLB, 0x4). It is
+	// mutually exclusive with AllowSealing (the syscall returns EINVAL) and is
+	// paired with a huge-page-size sub-field (a separate enum, not added yet).
+	HugeTLB
+	// NoExecSeal creates the memfd non-executable and sealed against becoming
+	// executable (MFD_NOEXEC_SEAL, 0x8).
+	NoExecSeal
+	// Exec creates the memfd executable (MFD_EXEC, 0x10).
+	Exec
+)
+
+// Has reports whether every bit set in x is also set in f.
+func (f MemfdFlags) Has(x MemfdFlags) bool { return f&x == x }
+
+// defaultFlags are the flags used by SetMemFd / LoadMemFd today. They are
+// internal on purpose — the public API does not take flags yet.
+//
+// NOTE: CloseOnExec is the default for now, but this is temporary. A core goal
+// of binmem is to pass / dedupe / share memory with CHILD processes, which
+// requires the fd to survive execve — i.e. NOT close-on-exec (or some selective
+// inheritance scheme). When we add child sharing we will need explicit flag
+// handling here and on the public API. See docs/claude-notes/binmem-memfd.md.
+const defaultFlags = CloseOnExec
+
+// immutableFlags are used by ImmutableMemFd: AllowSealing is required so the
+// contents can be sealed after writing; CloseOnExec keeps today's default.
+const immutableFlags = CloseOnExec | AllowSealing
+
 // LoadMemFd reads the contents addressed by uri into memory and stores them in
 // an anonymous in-memory file (a memfd), then returns the open file descriptor
 // positioned at offset 0 and ready to read.
@@ -79,7 +127,27 @@ func SetMemFd(data any, name string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	return writeMemfd(name, b)
+	return writeMemfd(name, b, defaultFlags)
+}
+
+// ImmutableMemFd creates a memfd from data and then seals it so its contents
+// can never be modified, grown, or shrunk, and no further seals can be added.
+// It returns the fd positioned at offset 0; the fd stays readable but is no
+// longer writable.
+//
+// data may be []byte, string, or io.Reader (see SetMemFd). Sealing requires
+// MFD_ALLOW_SEALING at creation, so this path enables AllowSealing in addition
+// to the default CloseOnExec. The caller owns the returned descriptor and must
+// close it when done.
+func ImmutableMemFd(data any, name string) (int, error) {
+	if !hasMemFdImpl() {
+		return -1, ErrUnsupportedPlatform
+	}
+	b, err := toBytes(data)
+	if err != nil {
+		return -1, err
+	}
+	return writeSealedMemfd(name, b, immutableFlags)
 }
 
 // toBytes normalizes the supported input types into a byte slice.

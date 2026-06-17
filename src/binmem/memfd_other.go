@@ -2,9 +2,14 @@
 
 package binmem
 
-// writeMemfd is unsupported on non-Linux platforms because memfd_create(2) is a
-// Linux-only syscall. The package still compiles everywhere (so callers can
-// build cross-platform) but returns a clean runtime error here.
-func writeMemfd(name string, data []byte) (int, error) {
+// memfd_create(2) and file seals are Linux-only; these stubs keep the package
+// compiling on other platforms and return a clean runtime error. hasMemFdImpl
+// (in memfd.go) gates the public API before these are ever reached.
+
+func writeMemfd(name string, data []byte, flags MemfdFlags) (int, error) {
+	return -1, ErrUnsupportedPlatform
+}
+
+func writeSealedMemfd(name string, data []byte, flags MemfdFlags) (int, error) {
 	return -1, ErrUnsupportedPlatform
 }

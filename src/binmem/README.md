@@ -28,6 +28,7 @@ the fd to other processes).
 ```go
 func LoadMemFd(uri string, name string) (int, error)
 func SetMemFd(data any, name string) (int, error)
+func ImmutableMemFd(data any, name string) (int, error)
 ```
 
 ### `LoadMemFd(uri, name)`
@@ -47,9 +48,46 @@ Creates a memfd, writes `data` into it, rewinds to offset `0`, and returns the
 fd. `data` may be `[]byte`, `string`, or an `io.Reader`; any other type returns
 an error.
 
-In both functions `name` is only a debugging label (it shows up in
+In all of these `name` is only a debugging label (it shows up in
 `/proc/<pid>/fd/`) and need not be unique. **The caller owns the returned
 descriptor** and must close it (e.g. `unix.Close(fd)`) when done.
+
+### `ImmutableMemFd(data, name)`
+
+Like `SetMemFd`, but after writing it **seals** the memfd so its contents can
+never change, grow, or shrink, and no further seals can be added
+(`F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL` via
+`fcntl(F_ADD_SEALS)`). The returned fd stays readable but is no longer writable.
+Sealing requires `MFD_ALLOW_SEALING` at creation, which this path enables by
+default. See [File seals](https://man7.org/linux/man-pages/man2/fcntl.2.html).
+
+## Flags
+
+`MemfdFlags` is a typed bitmask of `memfd_create(2)` flags, combined with `|`
+and tested with `Has`. The constants mirror the kernel `MFD_*` bits:
+
+| Constant | Kernel bit | Meaning |
+|---|---|---|
+| `CloseOnExec` | `MFD_CLOEXEC` (0x1) | close the fd on `execve` |
+| `AllowSealing` | `MFD_ALLOW_SEALING` (0x2) | permit `fcntl` seals |
+| `HugeTLB` | `MFD_HUGETLB` (0x4) | back with huge pages (excl. with `AllowSealing`) |
+| `NoExecSeal` | `MFD_NOEXEC_SEAL` (0x8) | non-executable, sealed against `+x` |
+| `Exec` | `MFD_EXEC` (0x10) | executable |
+
+```go
+f := binmem.CloseOnExec | binmem.AllowSealing
+f.Has(binmem.AllowSealing) // true
+```
+
+> The flags are **not** wired into the public function signatures yet — they're
+> used only internally (`SetMemFd` defaults to `CloseOnExec`; `ImmutableMemFd`
+> adds `AllowSealing`). `CloseOnExec` is a temporary default: a goal of binmem is
+> to pass/share memory with child processes, which needs the fd to survive
+> `execve`, so the default and the API will gain explicit flag handling later
+> (see [`../../docs/claude-notes/binmem-memfd.md`](../../docs/claude-notes/binmem-memfd.md)).
+> A `TestFlagValuesMatchKernel` drift guard asserts the constants still equal the
+> kernel `MFD_*` values — the template pattern for the repo's other low-level
+> interfaces.
 
 ## Platform support
 

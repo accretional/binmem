@@ -51,6 +51,24 @@ related repos/tools) in `docs/claude-notes/<work-name-of-your-choice>.md`. Start
 a new file per unit of work; link related notes. This is a durable trail for the
 next session — not a substitute for code comments.
 
+### 4. Model low-level flags as typed bitmask enums (with a drift guard)
+
+For the kernel/syscall flag sets these low-level interfaces expose (combined
+with bitwise OR), use the canonical Go pattern, established by `MemfdFlags` in
+`src/binmem/memfd.go`:
+
+- a named integer type per flag domain (not a shared/global flag int);
+- `1 << iota` constants whose values mirror the kernel bits;
+- a `Has` helper (and `String()` where useful);
+- a **drift-guard test** asserting the constants still equal the underlying
+  `x/sys/unix` values (e.g. `TestFlagValuesMatchKernel`), so a kernel/x-sys
+  renumber fails loudly instead of corrupting a syscall;
+- where a "flag" is actually a sub-field (e.g. `MFD_HUGE_*` page sizes), model
+  it as a separate enum, not an OR-able bit.
+
+Pull the authoritative constant values from the pinned `x/sys` in the module
+cache (see the grep used in the work log) rather than from memory.
+
 ## Layout
 
 ```
