@@ -1,0 +1,9 @@
+# Go build / test artifacts
+/bin/
+*.test
+*.out
+coverage*.out
+
+# Editor / OS cruft
+.DS_Store
+*.swp
